@@ -29,4 +29,8 @@ ENV MPLCONFIGDIR="."
 # SSE kernel. Docker Desktop already shows AVX2 without it. Ignored on machines that do not use Rosetta.
 ENV ROSETTA_ADVERTISE_AVX=1
 
+# How long (ms) IQ-TREE's OpenMP threads keep spinning after a parallel section before sleeping. 200 is the
+# runtime's default; it is set here so the value is explicit and easy to change.
+ENV KMP_BLOCKTIME=200
+
 CMD ["/bin/bash"]

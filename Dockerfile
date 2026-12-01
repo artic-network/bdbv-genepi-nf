@@ -24,4 +24,13 @@ ENV PATH=/opt/env/bin:$PATH
 
 ENV MPLCONFIGDIR="."
 
+# On Apple Silicon this image runs under Rosetta (see container_platform in nextflow.config). Rosetta only
+# shows AVX/AVX2 to the programs inside when this is set; without it IQ-TREE falls back to its much slower
+# SSE kernel. Docker Desktop already shows AVX2 without it. Ignored on machines that do not use Rosetta.
+ENV ROSETTA_ADVERTISE_AVX=1
+
+# How long (ms) IQ-TREE's OpenMP threads keep spinning after a parallel section before sleeping. 200 is the
+# runtime's default; it is set here so the value is explicit and easy to change.
+ENV KMP_BLOCKTIME=200
+
 CMD ["/bin/bash"]

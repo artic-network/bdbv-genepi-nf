@@ -25,6 +25,28 @@ class RunLog {
         return "exit ${exit}"
     }
 
+    /**
+     * A known cause of a stop that the task's own exit status does not show. When writing the task's output
+     * files (.command.out / stdout, via tee) times out, the tool itself may have finished fine (its result
+     * files can be complete) but the task still exits 1. This happens when the work folder is in a
+     * cloud-synced folder (OneDrive, iCloud Drive, Dropbox) that blocks or delays writes. Looks in the
+     * .command.err of each failed task, found from the trace and from the "Work dir:" lines of the error report.
+     */
+    static String likelyCause(workflow, List failed) {
+        def dirs = failed.collect { it.workdir }.findAll { it && it != '-' } as Set
+        if ( workflow.errorReport )
+            workflow.errorReport.toString().eachMatch(/(?m)^Work dir:\s*\n\s*(\S.*?)\s*$/) { m -> dirs << m[1] }
+        for ( d in dirs ) {
+            def err = Nextflow.file("${d}/.command.err")
+            if ( err.exists() && err.size() < 50_000_000 && err.text.contains('Operation timed out') )
+                return "writing the task's output files timed out (\"Operation timed out\" in ${d}/.command.err). " +
+                       "The tool itself may have finished (check for its result files in that folder). This usually means the " +
+                       "work folder is inside a cloud-synced folder (OneDrive, iCloud Drive, Dropbox) that is blocking writes: " +
+                       "keep the GLACIER work and output folders outside it, or pause syncing while the pipeline runs"
+        }
+        return null
+    }
+
     static void write(workflow, Map params) {
         def outdir = params.outdir.toString()
         def trace = Nextflow.file("${outdir}/execution/trace.txt")
@@ -45,6 +67,9 @@ class RunLog {
         out << "Status:    ${workflow.success ? 'SUCCESS' : 'FAILED'}\n"
         if ( failed )
             out << "${workflow.success ? 'Retried:   ' : 'Failed:    '}${failed.collect { "${it.name} (${describe(it)})" }.join(', ')}\n"
+        def cause = workflow.success ? null : likelyCause(workflow, failed)
+        if ( cause )
+            out << "Cause:     ${cause}\n"
         out << "Command:   ${redact(workflow.commandLine)}\n"
         out << "Output:    ${outdir}\n"
         out << "Prefix:    ${params.prefix}\n"

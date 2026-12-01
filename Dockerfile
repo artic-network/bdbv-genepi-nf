@@ -24,4 +24,9 @@ ENV PATH=/opt/env/bin:$PATH
 
 ENV MPLCONFIGDIR="."
 
+# On Apple Silicon this image runs under Rosetta (see container_platform in nextflow.config). Rosetta only
+# shows AVX/AVX2 to the programs inside when this is set; without it IQ-TREE falls back to its much slower
+# SSE kernel. Docker Desktop already shows AVX2 without it. Ignored on machines that do not use Rosetta.
+ENV ROSETTA_ADVERTISE_AVX=1
+
 CMD ["/bin/bash"]

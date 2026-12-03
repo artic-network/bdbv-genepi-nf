@@ -4,7 +4,7 @@
 
 ## Setup
 
-Install Nextflow (>= 24.04) and Docker. The pipeline pulls `articnetworkorg/bdbv-pipeline` from Docker Hub automatically; no build is needed.
+Install Nextflow (>= 23.04) and Docker. The pipeline pulls `articnetworkorg/bdbv-pipeline` from Docker Hub automatically; no build is needed.
 
 To use a different image tag, e.g. your own build, set `--wf.container_version`:
 

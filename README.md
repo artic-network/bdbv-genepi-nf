@@ -135,7 +135,7 @@ The health checks compare the current and previous runs. Per-sequence flags: `hi
 
 ## Command Line Installation
 
-If running on the command line instead of GLACIER, first install [Nextflow](https://www.nextflow.io/) (≥ 23.04) and [Docker](https://www.docker.com/products/docker-desktop), then clone this repository:
+If running on the command line instead of GLACIER, first install [Nextflow](https://www.nextflow.io/) (≥ 24.04) and [Docker](https://www.docker.com/products/docker-desktop), then clone this repository:
 
 ```bash
 git clone https://github.com/rmcolq/bdbv-pipeline-nf.git

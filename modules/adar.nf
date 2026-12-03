@@ -1,16 +1,12 @@
 // raccoon and adar_mask read the whole IQ-TREE ancestral-state file (.state, which grows with the number of
-// sequences: ~0.9 MB per sequence), and need about 4-5 times its size in memory (measured: 1.7 GB and 1.3 GB
-// for a 315 MB file). The request is 8 times the file size, at least 4 GB, and grows with each retry. Sizing it
-// from the input matters because -resume starts a failed task again at attempt 1. The request is capped at the
-// machine's memory by process.resourceLimits in nextflow.config.
-def stateMemory(statefile, attempt) {
-    def mb = Math.max(4096L, (statefile.size() * 8L / 1048576L) as long)
-    return "${mb * attempt} MB"
-}
-
+// sequences: ~0.9 MB per sequence). Measured peaks are 4-5.4 times its size (1.7 GB and 1.3 GB for a 315 MB file;
+// a 1.55 GiB file was killed at 8 GB). The first request is 8 times the file size (at least 4 GB), so it grows
+// with the data, and each retry multiplies it. It is capped at the machine's memory by process.resourceLimits in
+// nextflow.config. bin/check_state_memory.sh stops the task at once when Docker has less memory than the input needs.
+// The memory directive is written inline (no helper function) to keep to the strict Nextflow syntax.
 process raccoon {
 
-  memory { stateMemory(statefile, task.attempt) }
+  memory { "${Math.max(4096, Math.round(statefile.size() / 1048576.0) * 8) * task.attempt} MB" }
 
   input:
     tuple path(alignment), path(treefile), path(statefile)
@@ -21,6 +17,7 @@ process raccoon {
 
   script:
     """
+    check_state_memory.sh ${statefile}
     export XDG_CACHE_HOME=\$PWD/.cache
     raccoon tree-qc -t ${treefile} --alignment ${alignment} --asr-state ${statefile} --run-adar -d raccoon_output
     """
@@ -28,7 +25,7 @@ process raccoon {
 
 process adar_mask {
 
-  memory { stateMemory(statefile, task.attempt) }
+  memory { "${Math.max(4096, Math.round(statefile.size() / 1048576.0) * 8) * task.attempt} MB" }
 
   input:
     tuple path(alignment), path(treefile), path(statefile)
@@ -42,6 +39,7 @@ process adar_mask {
 
   script:
     """
+    check_state_memory.sh ${statefile}
     mask_adar_sites.py -a ${alignment} -r ${phylo_flags} -t ${treefile} -s ${statefile} --mode ${params.adar_mode} -p ${prefix}
     """
 }

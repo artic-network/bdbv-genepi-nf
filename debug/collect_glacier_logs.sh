@@ -28,7 +28,7 @@ name=$(basename "$inst")
 report="${2:-$PWD/glacier_debug_${name}_$(date +%Y%m%d_%H%M%S).txt}"
 
 # the matching output folder: .../instances/... -> .../output/...
-outdir="${inst/\/instances\//\/output\/}"
+outdir=$(printf '%s' "$inst" | sed 's#/instances/#/output/#')
 
 section() { printf '\n\n==================== %s ====================\n' "$1"; }
 show_file() {  # show_file <path> [max lines, default all]
@@ -91,6 +91,15 @@ show_file() {  # show_file <path> [max lines, default all]
   if [ -f "$inst/nextflow.log" ]; then
     grep -n -E "Work dir:|terminated with an error|Command exit status|exit status|OutOfMemory|killed|137|Caused by|ERROR|WARN.*memory" "$inst/nextflow.log" | tail -80
   fi
+
+  section "5b. OLDER NEXTFLOW LOGS (nextflow.log.1, .2, ...): the real run is often in one of these"
+  # a later -resume attempt rotates the earlier logs to nextflow.log.N, so the run that failed may not be nextflow.log
+  for old in "$inst"/nextflow.log.[0-9]*; do
+    [ -f "$old" ] || continue
+    printf '\n----- %s (modified %s) -----\n' "$old" "$(stat -f '%Sm' "$old" 2>/dev/null)"
+    head -n 3 "$old" | cut -c1-400
+    grep -n -E "Work dir:|terminated with an error|Command exit status|exit status|OutOfMemory|Killed|Cannot connect to the Docker|Caused by|ERROR|Retrying|retry" "$old" | cut -c1-400 | tail -40
+  done
 
   section "6. NEXTFLOW LOG (last 150 lines)"
   show_file "$inst/nextflow.log" 150

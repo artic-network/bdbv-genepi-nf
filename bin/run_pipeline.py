@@ -7,7 +7,7 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).parent
 
-STEPS = ['mafft', 'clean', 'qc_basic', 'pre_filter', 'iqtree1', 'raccoon', 'adar_mask', 'qc_phylo', 'iqtree2', 'temporal_root', 'filter_outliers', 'iqtree3', 'final_root']
+STEPS = ['mafft', 'clean', 'qc_basic', 'pre_filter', 'iqtree1', 'temporal_root_initial', 'asr', 'branch_snps', 'adar_mask', 'qc_phylo', 'iqtree2', 'temporal_root', 'filter_outliers', 'iqtree3', 'final_root', 'final_asr', 'annotate_tree']
 
 REVIEW_POINT = 'temporal_root'
 
@@ -104,11 +104,15 @@ def should_run(step, skip_to, stop_after):
 parser = argparse.ArgumentParser(
     description="Run the Pathoplexus → ML tree pipeline",
     epilog="""Steps:
-  [mafft] → clean → qc_basic → pre_filter → iqtree1 → raccoon → adar_mask → qc_phylo → iqtree2 → temporal_root
+  [mafft] → clean → qc_basic → pre_filter → iqtree1 → temporal_root_initial → asr → branch_snps → adar_mask → qc_phylo → iqtree2 → temporal_root
   [review outliers]
-  filter_outliers → iqtree3 → final_root
+  filter_outliers → iqtree3 → final_root → final_asr → annotate_tree
 
-By default, runs clean through temporal_root and stops for outlier review.
+The tree is temporally rooted before ASR so that mutation directions (parent→child)
+are assigned correctly for ADAR detection. By default, branch SNP reconstruction
+uses a streaming approach (~3 GB peak memory); use --asr-method raccoon to fall
+back to raccoon's in-memory reconstruction (~40 GB for 1800+ genomes).
+
 Use --skip-to to resume from any step. Use --stop-after to stop early.
 Use --outlier-removal-threshold 3 to auto-remove outliers and run straight through.
 
@@ -128,8 +132,8 @@ parser.add_argument("--skip-to", choices=STEPS, default=None,
                     help="Resume from this step (skips earlier steps, assumes their outputs exist)")
 parser.add_argument("--stop-after", choices=STEPS, default=None,
                     help="Stop after this step (default: temporal_root unless --skip-to is past the review point)")
-parser.add_argument("--adar-mode", choices=['mask', 'exclude_tc', 'exclude_all'], default='exclude_tc',
-                    help="ADAR handling: mask sites, exclude T>C genomes, or exclude T>C/A>G/G>A genomes (default: exclude_tc)")
+parser.add_argument("--adar-mode", choices=['mask', 'exclude_tc', 'exclude_all'], default='mask',
+                    help="ADAR handling: mask sites, exclude T>C genomes, or exclude T>C/A>G/G>A genomes (default: mask)")
 parser.add_argument("--seed", type=int, default=42,
                     help="Random seed for IQ-TREE reproducibility (default: 42)")
 parser.add_argument("-d", "--outdir", default=None, help="Working directory for outputs (default: prefix parent directory)")
@@ -147,6 +151,8 @@ parser.add_argument("--mask-sites", type=str, default=None,
                     help="Comma-separated 1-based positions to mask to N (e.g. 5246,5249,5251)")
 parser.add_argument("--mask-sites-file", type=str, default=None,
                     help="File with 1-based positions to mask, one per line (# comments allowed)")
+parser.add_argument("--asr-method", choices=['numpy', 'streaming', 'raccoon'], default='numpy',
+                    help="Branch SNP reconstruction method: numpy (~8s, ~120 MB), streaming (~4 min, ~50 MB), or raccoon (~40 GB) (default: numpy)")
 parser.add_argument("--min-date", type=str, default=None,
                     help="Remove sequences before this date (YYYY-MM-DD), passed to clean_up_pathoplexus.py")
 args = parser.parse_args()
@@ -166,6 +172,8 @@ mask_adar_script = SCRIPTS_DIR / "mask_adar_sites.py"
 genome_qc_script = SCRIPTS_DIR / "genome_qc_report.py"
 phylo_qc_script = SCRIPTS_DIR / "phylo_qc_report.py"
 temporal_root_script = SCRIPTS_DIR / "temporal_root.py"
+streaming_snps_script = SCRIPTS_DIR / "streaming_branch_snps.py"
+annotate_tree_script = SCRIPTS_DIR / "annotate_tree.py"
 adar_file = outdir / "adar_exclusions.txt"
 exclude_file = Path(args.exclude_file) if args.exclude_file else None
 exclude_quality = Path(args.exclude_quality) if args.exclude_quality else None
@@ -252,29 +260,49 @@ if should_run('pre_filter', args.skip_to, stop_after):
 
 if should_run('iqtree1', args.skip_to, stop_after):
     if args.model:
-        run(f"iqtree3 -nt auto -s {base_aln} -m {args.model} -czb --ancestral -redo -seed {args.seed}",
-            f"IQ-TREE with {args.model} + ancestral state reconstruction")
+        run(f"iqtree3 -T AUTO -s {base_aln} -m {args.model} -czb -redo -seed {args.seed}",
+            f"IQ-TREE tree search with {args.model}")
         with open(model_file, 'w') as f:
             f.write(args.model)
         print(f"\nModel: {args.model} (saved to {model_file})")
     else:
-        run(f"iqtree3 -nt auto -s {base_aln} -m MFP -czb --ancestral -redo -seed {args.seed}",
-            "IQ-TREE with ModelFinder + ancestral state reconstruction")
+        run(f"iqtree3 -T AUTO -s {base_aln} -m MFP -czb -redo -seed {args.seed}",
+            "IQ-TREE tree search with ModelFinder")
         best_model = parse_best_model(f"{base_aln}.iqtree")
         with open(model_file, 'w') as f:
             f.write(best_model)
         print(f"\nBest-fit model: {best_model} (saved to {model_file})")
 
 treefile = f"{base_aln}.treefile"
-statefile = f"{base_aln}.state"
+rooted_treefile = outdir / f"{prefix_stem}.initial_root.bestFitRoot.tree"
 
-if should_run('raccoon', args.skip_to, stop_after):
-    run(f"raccoon tree-qc -t {treefile} --alignment {base_aln} --asr-state {statefile} --run-adar -d {outdir}",
-        "Running raccoon tree-qc for ADAR identification")
+if should_run('temporal_root_initial', args.skip_to, stop_after):
+    run(f"{PYTHON} {temporal_root_script} -t {treefile} -o {outdir} --prefix {prefix_stem}.initial_root",
+        "Initial temporal rooting (before ASR)")
+
+asr_statefile = f"{base_aln}.asr.state"
+asr_treefile = f"{base_aln}.asr.treefile"
+
+if should_run('asr', args.skip_to, stop_after):
+    best_model = get_best_model()
+    run(f"iqtree3 -T AUTO -s {base_aln} -te {rooted_treefile} -m {best_model} --ancestral -redo -seed {args.seed} --prefix {base_aln}.asr",
+        f"Ancestral state reconstruction on rooted tree ({best_model})")
+
+statefile = asr_statefile if Path(asr_statefile).exists() else f"{base_aln}.state"
+asr_tree = asr_treefile if Path(asr_treefile).exists() else str(rooted_treefile)
+
+if should_run('branch_snps', args.skip_to, stop_after):
+    if args.asr_method in ('numpy', 'streaming'):
+        engine_flag = f"--engine {args.asr_method}"
+        run(f"{PYTHON} {streaming_snps_script} --tree {asr_tree} --state {statefile} --alignment {base_aln} --outdir {outdir} --prefix {Path(base_aln).name} --run-adar {engine_flag}",
+            f"Branch-SNP reconstruction + ADAR detection (engine: {args.asr_method})")
+    else:
+        run(f"raccoon tree-qc -t {asr_tree} --alignment {base_aln} --asr-state {statefile} --run-adar -d {outdir}",
+            "raccoon tree-qc for ADAR identification")
 
 if should_run('adar_mask', args.skip_to, stop_after):
     phylo_flags = find_phylo_flags(outdir)
-    run(f"{PYTHON} {mask_adar_script} -a {base_aln} -r {phylo_flags} -t {treefile} -s {statefile} --mode {args.adar_mode} -p {adar_prefix}",
+    run(f"{PYTHON} {mask_adar_script} -a {base_aln} -r {phylo_flags} -t {asr_tree} -s {statefile} --mode {args.adar_mode} -p {adar_prefix}",
         f"ADAR handling (mode: {args.adar_mode})")
     print(f"After ADAR: {count_sequences(adar_aln)} sequences")
 
@@ -289,7 +317,7 @@ if should_run('qc_phylo', args.skip_to, stop_after):
 
 if should_run('iqtree2', args.skip_to, stop_after):
     best_model = get_best_model()
-    run(f"iqtree3 -nt auto -s {adar_aln} -m {best_model} -czb -redo -seed {args.seed}",
+    run(f"iqtree3 -T AUTO -s {adar_aln} -m {best_model} -czb -redo -seed {args.seed}",
         f"IQ-TREE with {best_model}")
 
 adar_tree = f"{adar_aln}.treefile"
@@ -333,7 +361,7 @@ if should_run('filter_outliers', args.skip_to, stop_after):
 
 if should_run('iqtree3', args.skip_to, stop_after):
     best_model = get_best_model()
-    run(f"iqtree3 -nt auto -s {final_aln} -m {best_model} -czb -abayes -redo -seed {args.seed}",
+    run(f"iqtree3 -T AUTO -s {final_aln} -m {best_model} -czb -abayes -redo -seed {args.seed}",
         f"Final IQ-TREE with {best_model} + aBayes support")
 
 final_tree = f"{final_aln}.treefile"
@@ -341,6 +369,23 @@ final_tree = f"{final_aln}.treefile"
 if should_run('final_root', args.skip_to, stop_after):
     run(f"{PYTHON} {temporal_root_script} -t {final_tree} --plot -o {outdir} --prefix {prefix_stem}.{adar_tag}.final",
         "Final temporal rooting")
+
+final_rooted_tree = outdir / f"{prefix_stem}.{adar_tag}.final.bestFitRoot.tree"
+final_asr_prefix = f"{final_aln}.final_asr"
+final_asr_state = f"{final_asr_prefix}.state"
+final_asr_tree = f"{final_asr_prefix}.treefile"
+
+if should_run('final_asr', args.skip_to, stop_after):
+    best_model = get_best_model()
+    run(f"iqtree3 -T AUTO -s {final_aln} -te {final_rooted_tree} -m {best_model} --ancestral -redo -seed {args.seed} --prefix {final_asr_prefix}",
+        f"Final ASR on rooted tree ({best_model})")
+
+if should_run('annotate_tree', args.skip_to, stop_after):
+    final_asr_tree_path = final_asr_tree if Path(final_asr_tree).exists() else str(final_rooted_tree)
+    final_asr_state_path = final_asr_state if Path(final_asr_state).exists() else ""
+    annotated_tree_out = outdir / f"{prefix_stem}.{adar_tag}.final.annotated.nexus"
+    run(f"{PYTHON} {annotate_tree_script} --tree {final_asr_tree_path} --state {final_asr_state_path} --alignment {final_aln} --output {annotated_tree_out}",
+        "Annotating tree with branch mutations")
 
 # --- Summary ---
 last_step = stop_after or STEPS[-1]
@@ -366,6 +411,7 @@ elif STEPS.index(last_step) >= STEPS.index('final_root'):
     print(f"{'='*60}")
     print(f"\nFinal alignment:   {final_aln}")
     print(f"Final rooted tree: {outdir / f'{prefix_stem}.{adar_tag}.final.bestFitRoot.tree'}")
+    print(f"Annotated tree:    {outdir / f'{prefix_stem}.{adar_tag}.final.annotated.nexus'}")
     print(f"Final RTT plot:    {outdir / f'{prefix_stem}.{adar_tag}.final.rtt_plot.pdf'}")
     print(f"ADAR mode: {args.adar_mode}{adar_info}")
     print(f"Outlier exclusions: {n_outliers}")

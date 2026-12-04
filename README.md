@@ -87,7 +87,7 @@ mamba run -n bdbv python bin/run.py \
 2. **Count check** — Compare to previous run; exit early if no new genomes *(requires `--previous-data`)*
 3. **Metadata quality report** — Linelist linking, duplicate detection, location/date validation, sequence quality checks
 4. **Merge exclude lists** — Combine `exclude.txt` + `exclude_auto.txt` → `exclude_merged.txt`
-5. **Pipeline** — Clean, ADAR masking, tree building, temporal rooting, outlier removal
+5. **Pipeline** — Clean, tree building, temporal rooting, ASR, ADAR masking, outlier removal
 6. **Health checks** — Per-sequence flags and dataset-level checks *(requires `--previous-data`)*
 7. **Run comparison** — Side-by-side diff with previous run *(requires `--previous-data`)*
 8. **Summary** — List output files
@@ -110,6 +110,7 @@ mamba run -n bdbv python bin/run.py \
 | `--min-date` | Earliest collection date to download (default: `2025-01-01`) |
 | `--max-date` | Latest collection date to download (default: no upper limit) |
 | `--adar-mode` | `mask` (default), `exclude_tc`, or `exclude_all` |
+| `--asr-method` | `numpy` (default, ~8 s, ~120 MB), `streaming` (~4 min, ~50 MB), or `raccoon` (~40 GB for 1800+ genomes) |
 | `--skip-download` | Use existing files in `--outdir` |
 | `--skip-pipeline` | Skip pipeline step |
 | `--full-check` | Run health checks on all genomes, not just new ones |
@@ -346,9 +347,43 @@ Outputs: `{prefix}.bestFitRoot.tree`, `{prefix}.outliers.txt`, `{prefix}.rtt_plo
 
 **When to use standalone:** Rooting a tree built outside the pipeline, or testing different outlier thresholds.
 
+### `streaming_branch_snps.py` — Branch-SNP reconstruction
+
+Replacement for raccoon's branch-SNP reconstruction with two engines:
+
+- **numpy** (default): Reads the `.state` file with chunked pandas, builds a nodes × sites uint8 matrix, overlays tip sequences, then does vectorized parent-child comparison. ~8 s / ~120 MB peak for 1838 genomes.
+- **streaming** (fallback): External merge sort of `.state` file → line-by-line streaming. ~4 min / ~50 MB peak for 1838 genomes.
+
+Both produce identical results, validated against each other and against raccoon across dataset sizes from 100 to 1838 genomes.
+
+```bash
+python bin/streaming_branch_snps.py \
+    --tree /path/to/rooted.tree \
+    --state /path/to/input.state \
+    --alignment /path/to/input.aln \
+    --outdir /path/to/output/ \
+    --run-adar
+```
+
+| Flag | Description |
+|------|-------------|
+| `--tree` | Rooted Newick tree file (required) |
+| `--state` | IQ-TREE `.state` file (required) |
+| `--alignment` | FASTA alignment (required) |
+| `--outdir` | Output directory (required) |
+| `--prefix` | Output file prefix (default: alignment basename) |
+| `--engine` | `numpy` (default, ~8 s / ~120 MB) or `streaming` (~4 min / ~50 MB) |
+| `--run-adar` | Run ADAR detection |
+| `--adar-window` | ADAR sliding window size (default: 300) |
+| `--adar-min-count` | Minimum edits in window to flag (default: 3) |
+
+Outputs are compatible with raccoon's: `{prefix}.branch_snps.reconstruction.csv` and `{prefix}.phylo_flags.csv`.
+
+**When to use standalone:** When raccoon runs out of memory on large datasets, or for faster ADAR detection without rebuilding the full pipeline.
+
 ### `run_pipeline.py` — Inner pipeline engine
 
-Runs the 13-step ML tree pipeline. Called by `run.py` but can be used directly for fine-grained step control.
+Runs the 15-step ML tree pipeline. Called by `run.py` but can be used directly for fine-grained step control.
 
 ```bash
 python bin/run_pipeline.py \
@@ -371,15 +406,19 @@ python bin/run_pipeline.py \
 2. **clean** — Rename headers, trim, mask sites, deduplicate versions
 3. **qc_basic** — Genome-level QC report
 4. **pre_filter** — Remove excluded sequences
-5. **iqtree1** — ML tree + ModelFinder + ancestral reconstruction
-6. **raccoon** — ADAR site identification
-7. **adar_mask** — Mask ADAR-edited sites or exclude affected genomes
-8. **qc_phylo** — Phylogenetic QC report
-9. **iqtree2** — Rebuild tree on masked alignment
-10. **temporal_root** — Best-fitting temporal root + outlier detection
-11. **filter_outliers** — Remove outliers (auto or manual)
-12. **iqtree3** — Final ML tree with aBayes branch support
-13. **final_root** — Final temporal rooting
+5. **iqtree1** — ML tree search + ModelFinder (no ASR)
+6. **temporal_root_initial** — Temporal rooting of unrooted tree (before ASR)
+7. **asr** — Ancestral state reconstruction on rooted tree (IQ-TREE `--ancestral` with `-te`)
+8. **branch_snps** — Branch-SNP reconstruction + ADAR detection (streaming or raccoon)
+9. **adar_mask** — Mask ADAR-edited sites or exclude affected genomes
+10. **qc_phylo** — Phylogenetic QC report
+11. **iqtree2** — Rebuild tree on masked alignment
+12. **temporal_root** — Best-fitting temporal root + outlier detection
+13. **filter_outliers** — Remove outliers (auto or manual)
+14. **iqtree3** — Final ML tree with aBayes branch support
+15. **final_root** — Final temporal rooting
+
+The tree is temporally rooted *before* ASR (steps 6–7) so that parent→child mutation directions are assigned correctly. This matters for ADAR detection, which looks for directional T→C and A→G editing signatures. On an unrooted tree, mutation directions at the root are arbitrary, potentially misclassifying editing events.
 
 | Flag | Description |
 |------|-------------|
@@ -390,6 +429,7 @@ python bin/run_pipeline.py \
 | `--mask-sites-file` | File with 1-based positions to mask, one per line (`#` comments allowed) |
 | `--model` | Substitution model (e.g. `GTR+F+R3`; default: ModelFinder) |
 | `--adar-mode` | `mask` (default), `exclude_tc`, or `exclude_all` |
+| `--asr-method` | `numpy` (default, ~8 s, ~120 MB), `streaming` (~4 min, ~50 MB), or `raccoon` (~40 GB for 1800+ genomes) |
 | `--skip-to STEP` | Resume from a specific step |
 | `--stop-after STEP` | Stop after a specific step |
 | `--seed N` | IQ-TREE random seed (default: 42) |
@@ -474,8 +514,10 @@ Each row shows a pipeline step, the script it runs, its required inputs, its out
 | clean | `clean_up_pathoplexus.py` | `aligned.fasta`, `metadata.tsv`, `aliases.csv`, `mask_sites.txt` (optional) | `{d}/{p}.cleaned.aln` | — |
 | qc_basic | `genome_qc_report.py` | `{d}/{p}.cleaned.aln`, `metadata.tsv` | `{d}/qc_report_basic.txt` | — |
 | pre_filter | (inline in `run_pipeline.py`) | `{d}/{p}.cleaned.aln`, `{d}/exclude_merged.txt`, exclude_quality (optional) | `{d}/{p}.aln` | — |
-| iqtree1 | `iqtree3` | `{d}/{p}.aln` | `{d}/{p}.aln.treefile`, `{d}/{p}.aln.state`, `{d}/{p}.aln.iqtree`, `{d}/best_model.txt` | `iqtree3` |
-| raccoon | `raccoon` | `{d}/{p}.aln.treefile`, `{d}/{p}.aln`, `{d}/{p}.aln.state` | `{d}/{p}.aln.phylo_flags.csv`, `{d}/{p}.aln.branch_snps.reconstruction.csv` | `raccoon` |
+| iqtree1 | `iqtree3` | `{d}/{p}.aln` | `{d}/{p}.aln.treefile`, `{d}/{p}.aln.iqtree`, `{d}/best_model.txt` | `iqtree3` |
+| temporal_root_initial | `temporal_root.py` | `{d}/{p}.aln.treefile` | `{d}/{p}.initial_root.bestFitRoot.tree` | — |
+| asr | `iqtree3 -te` | `{d}/{p}.aln`, `{d}/{p}.initial_root.bestFitRoot.tree`, `best_model.txt` | `{d}/{p}.aln.asr.state` | `iqtree3` |
+| branch_snps | `streaming_branch_snps.py` or `raccoon` | `{d}/{p}.initial_root.bestFitRoot.tree`, `{d}/{p}.aln`, `{d}/{p}.aln.asr.state` | `{d}/{p}.aln.phylo_flags.csv`, `{d}/{p}.aln.branch_snps.reconstruction.csv` | `raccoon` (if `--asr-method raccoon`) |
 | adar_mask | `mask_adar_sites.py` | `{d}/{p}.aln`, `phylo_flags.csv`, `.treefile`, `.state` | `{d}/{p}.ADAR_masked.aln`, `{d}/{p}.ADAR_masked.adar_report.txt` | — |
 | qc_phylo | `phylo_qc_report.py` | `phylo_flags.csv`, `branch_snps.reconstruction.csv`, `metadata.tsv`, `qc_report_basic.txt` | `{d}/qc_report_phylo.txt` | — |
 | iqtree2 | `iqtree3` | `{d}/{p}.ADAR_masked.aln`, `best_model.txt` | `{d}/{p}.ADAR_masked.aln.treefile` | `iqtree3` |
@@ -493,22 +535,29 @@ download → metadata_qc → merge_excludes
                                 ↓
          mafft (optional) → clean → qc_basic
                                 ↓
-                          pre_filter → iqtree1 → raccoon → adar_mask → qc_phylo
-                                                              ↓
-                                                          iqtree2 → temporal_root → filter_outliers → iqtree3 → final_root
-                                                                                                                     ↓
-                                                                                                              health_checks
-                                                                                                              compare_runs
+                          pre_filter → iqtree1 → temporal_root_initial → asr → branch_snps → adar_mask → qc_phylo
+                                                                                                ↓
+                                                                                            iqtree2 → temporal_root → filter_outliers → iqtree3 → final_root
+                                                                                                                                                       ↓
+                                                                                                                                                health_checks
+                                                                                                                                                compare_runs
 ```
 
 **Notes for Nextflow:**
 - All Python scripts exit with code 1 on failure.
-- `iqtree3` must be on `PATH`. Three IQ-TREE calls: `iqtree1` uses `--ancestral` + either `MFP` or a fixed model; `iqtree2` uses the saved model; `iqtree3` adds `-abayes`.
-- `raccoon` must be on `PATH` (installed via pip in the conda env).
+- `iqtree3` must be on `PATH`. Four IQ-TREE calls: `iqtree1` (tree search only, no `--ancestral`); `asr` (fixed topology with `-te` + `--ancestral` on the rooted tree); `iqtree2` (rebuild on masked alignment); `iqtree3` (final tree with `-abayes`).
+- **Temporal rooting before ASR:** `temporal_root_initial` roots the unrooted tree before ASR so mutation directions are correct for ADAR detection. This is a lightweight Python step (seconds), not an IQ-TREE call.
+- **`branch_snps` step:** Default is `streaming_branch_snps.py` with numpy engine (~120 MB peak, ~8 s for 1838 genomes). The streaming engine (`--engine streaming`, ~50 MB, ~4 min) is available as a fallback. `raccoon` via `--asr-method raccoon` (~40 GB) is a separate fallback. All three produce identical output files.
+- `raccoon` is only required if `--asr-method raccoon` is used. It must be on `PATH` (installed via pip in the conda env).
 - `qc_basic` and `qc_phylo` are reporting-only steps with no downstream dependencies — they can run in parallel with the main chain.
 - `health_checks` and `compare_runs` are independent of each other and can run in parallel after `final_root`.
 - `merge_excludes` is an inline function in `run.py` — it deduplicates and concatenates text files. Will need to be extracted or reimplemented for Nextflow.
 - `pre_filter` and `filter_outliers` are inline functions in `run_pipeline.py` — they filter a FASTA by accession IDs in exclude files. Will need to be extracted or reimplemented for Nextflow.
+- The `.state` file from the `asr` step is large (~1.6 GB for 1838 genomes). For Nextflow, it should be a channel output passed directly to `branch_snps` — avoid staging it to shared storage if possible.
+
+## Known issues
+
+- **IQ-TREE `-T AUTO` crash on ASR:** IQ-TREE 3.1.4 intermittently crashes (SIGTRAP/SIGABRT) when combining `-T AUTO` with `-te` (fixed tree) and `--ancestral`. Tree search is unaffected. A GCC rebuild improves reliability but doesn't fully fix it. Workaround: add a `--threads` flag to `run_pipeline.py` to use a fixed thread count for ASR calls instead of `-T AUTO`. This is not yet implemented.
 
 ## Environment notes
 

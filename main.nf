@@ -4,10 +4,11 @@
 include { download } from './modules/download'
 include { mafft; clean; qc_basic; metadata_quality_report; merge_exclude } from './modules/prepare'
 include { filter_exclude as pre_filter; filter_exclude as filter_outliers } from './modules/prepare'
-include { iqtree_ancestral } from './modules/iqtree'
+include { iqtree_initial; iqtree_asr; iqtree_asr as iqtree_final_asr } from './modules/iqtree'
 include { iqtree as iqtree_adar; iqtree as iqtree_final } from './modules/iqtree'
-include { raccoon; adar_mask; qc_phylo } from './modules/adar'
-include { temporal_root; temporal_root as final_root; select_outliers } from './modules/temporal'
+include { branch_snps; adar_mask; qc_phylo } from './modules/adar'
+include { temporal_root; temporal_root as initial_root; temporal_root as final_root; select_outliers } from './modules/temporal'
+include { annotate_tree } from './modules/annotate'
 include { health_checks; compare_runs } from './modules/health'
 
 workflow {
@@ -33,7 +34,7 @@ workflow {
           metadata_ch = channel.value(metadata_file)
           adar_report_ch = channel.of(ResumeFrom.one(dir, "04_adar/${adar_prefix}.adar_report.txt"))
           temporal_all_ch = channel.fromPath(ResumeFrom.many(dir, "06_temporal_root/${adar_prefix}.*"))
-          flags_ch = channel.fromPath(ResumeFrom.many(dir, "03_raccoon/*.phylo_flags.csv") + ResumeFrom.many(dir, "03_raccoon/*.branch_snps.reconstruction.csv"))
+          flags_ch = channel.fromPath(ResumeFrom.many(dir, "03_ancestral/*.phylo_flags.csv") + ResumeFrom.many(dir, "03_ancestral/*.branch_snps.reconstruction.csv"))
           clean_aln_ch = channel.of(ResumeFrom.one(dir, "01_clean/${params.prefix}.cleaned.aln"))
           prefilter_aln_ch = channel.of(ResumeFrom.one(dir, "01_clean/${params.prefix}.aln"))
           merged_exclude_ch = channel.of(ResumeFrom.one(dir, "to_review/exclude_merged.txt"))
@@ -81,12 +82,14 @@ workflow {
       qc_basic(clean.out.aln, metadata_ch)
       pre_filter(clean.out.aln, exclude_ch, params.prefix)
 
-      // Initial tree, ADAR identification and handling
-      iqtree_ancestral(pre_filter.out)
-      model_ch = iqtree_ancestral.out.model.map { it.text.trim() }
-      raccoon(iqtree_ancestral.out.tree)
-      adar_mask(iqtree_ancestral.out.tree, raccoon.out.flags, adar_prefix)
-      qc_phylo(raccoon.out.flags, metadata_ch, qc_basic.out)
+      // Initial tree, rooted in time, then ancestral states on the rooted tree, then ADAR identification and handling
+      iqtree_initial(pre_filter.out)
+      model_ch = iqtree_initial.out.model.map { it.text.trim() }
+      initial_root(iqtree_initial.out.tree, "${params.prefix}.initial_root")
+      iqtree_asr(pre_filter.out, initial_root.out.tree, model_ch)
+      branch_snps(iqtree_asr.out.asr)
+      adar_mask(iqtree_asr.out.asr, branch_snps.out.flags, adar_prefix)
+      qc_phylo(branch_snps.out.flags, metadata_ch, qc_basic.out)
 
       iqtree_adar(adar_mask.out.aln, model_ch)
       temporal_root(iqtree_adar.out.tree, adar_prefix)
@@ -95,7 +98,7 @@ workflow {
       detected_outliers_ch = temporal_root.out.outliers
       adar_report_ch = adar_mask.out.report
       temporal_all_ch = temporal_root.out.all
-      flags_ch = raccoon.out.flags.flatten()
+      flags_ch = branch_snps.out.flags.flatten()
       clean_aln_ch = clean.out.aln
       prefilter_aln_ch = pre_filter.out
       quality_csv_ch = metadata_quality_report.out.csv
@@ -113,6 +116,10 @@ workflow {
       filter_outliers(adar_aln_ch, outliers_ch, "${adar_prefix}.final")
       iqtree_final(filter_outliers.out, model_ch)
       final_root(iqtree_final.out.tree, "${adar_prefix}.final")
+
+      // Ancestral states on the final rooted tree, then the tree annotated with the mutations on each branch
+      iqtree_final_asr(filter_outliers.out, final_root.out.tree, model_ch)
+      annotate_tree(iqtree_final_asr.out.asr, "${adar_prefix}.final")
 
       // Health checks against a previous run (update runs only)
       if ( params.previous_data ) {

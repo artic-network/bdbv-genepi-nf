@@ -36,16 +36,20 @@ def write_alignment(seqs, path):
             f.write(''.join(seq_list) + '\n')
 
 
-def parse_state_file(state_path):
+def parse_state_file(state_path, wanted=None):
+    """Return {(node, site): state}. The state file has a line for every node and site, so it grows with the
+    number of sequences. With wanted (a set of (node, site) keys) only those states are kept, so memory use
+    stays constant however large the file is."""
     states = {}
     with open(state_path) as f:
         for line in f:
             if line.startswith('#') or line.startswith('Node\t'):
                 continue
-            parts = line.split('\t')
+            parts = line.split('\t', 3)
             if len(parts) >= 3:
-                node, site, state = parts[0], int(parts[1]), parts[2]
-                states[(node, site)] = state
+                key = (parts[0], int(parts[1]))
+                if wanted is None or key in wanted:
+                    states[key] = parts[2]
     return states
 
 
@@ -170,7 +174,6 @@ def main():
     args = parser.parse_args()
 
     alignment_seqs = parse_alignment(args.alignment)
-    asr_states = parse_state_file(args.state)
     raccoon_entries = parse_raccoon_csv(args.raccoon)
 
     # Identify internal nodes in raccoon output
@@ -179,6 +182,16 @@ def main():
         child_nodes_in_raccoon.add(child)
 
     internal_to_leaves = resolve_internal_nodes(args.tree, child_nodes_in_raccoon)
+
+    # Read only the states that get_state looks up below: the parent and child of each flagged branch, and
+    # the leaves under an internal child (the fallback when the internal state is ambiguous)
+    wanted_states = set()
+    for site, parent, child in raccoon_entries:
+        wanted_states.add((parent, site))
+        wanted_states.add((child, site))
+        for leaf in internal_to_leaves.get(child, []):
+            wanted_states.add((leaf, site))
+    asr_states = parse_state_file(args.state, wanted_states)
 
     # Build per-branch-child → [(site, sub_type)] and per-branch-child → [genome_headers]
     # "branch child" here means the resolved tip genomes, grouped by the original branch

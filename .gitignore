@@ -1,2 +1,29 @@
 test_*/
 __pycache__/
+
+# Pipeline outputs
+*.aln
+*.fasta
+*.state
+*.treefile
+*.iqtree
+*.log
+*.bionj
+*.mldist
+*.ckp.gz
+*.nex
+*.contree
+
+# Data directories (alignments, metadata, shapefiles)
+data/20*/
+data/broken_raccoon/
+data/linelist/
+data/flowminder/
+data/shapefiles/
+data/tutorial*/
+
+# Metadata
+*.tsv
+
+# OS
+.DS_Store

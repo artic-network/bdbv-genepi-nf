@@ -47,18 +47,38 @@ def parse_branch_snps(path):
 
 
 def parse_phylo_flags(path):
-    """Returns set of tip names flagged as long_branch."""
+    """Parse phylo_flags.csv. Returns long_branch tips, convergent sites, reversion sites."""
     long_branch = set()
+    convergent_sites = {}  # site -> set of branches
+    reversion_sites = {}   # site -> set of tip names
+
     with open(path) as f:
         reader = csv.DictReader(f)
         for row in reader:
-            if row['mutation_type'] == 'long_branch':
-                for tip in row['present_in'].split(';'):
+            mtype = row['mutation_type']
+            present = row['present_in']
+
+            if mtype == 'long_branch':
+                for tip in present.split(';'):
                     tip = tip.strip()
                     if tip:
-                        name = tip.split('|')[0]
-                        long_branch.add(name)
-    return long_branch
+                        long_branch.add(tip.split('|')[0])
+
+            elif mtype == 'convergent_snp':
+                site = row['site']
+                branches = {b.strip() for b in present.split(';') if b.strip()}
+                if site not in convergent_sites:
+                    convergent_sites[site] = set()
+                convergent_sites[site].update(branches)
+
+            elif mtype == 'reversion':
+                site = row['site']
+                tips = {t.strip().split('|')[0] for t in present.split(';') if t.strip()}
+                if site not in reversion_sites:
+                    reversion_sites[site] = set()
+                reversion_sites[site].update(tips)
+
+    return long_branch, convergent_sites, reversion_sites
 
 
 def count_snp_types(snps):
@@ -184,9 +204,11 @@ def main():
                         help="Flag genomes with T>C count above this (default: 2)")
     parser.add_argument("--snp-threshold", type=int, default=5,
                         help="Flag terminal branches with total SNPs above this (default: 5)")
+    parser.add_argument("--warn-threshold", type=float, default=0.10,
+                        help="Fraction of tips to trigger a site-level warning (default: 0.10)")
     args = parser.parse_args()
 
-    long_branch_tips = parse_phylo_flags(args.phylo_flags)
+    long_branch_tips, convergent_sites, reversion_sites = parse_phylo_flags(args.phylo_flags)
     tip_snps = parse_branch_snps(args.branch_snps)
     basic_ns = parse_basic_qc(args.basic_qc)
     meta_ns = load_metadata_ns(args.metadata)
@@ -273,6 +295,51 @@ def main():
     lines.append(f"  examine:  {n_examine} genomes")
     lines.append(f"  watch:    {n_watch} genomes")
     lines.append(f"  ok:       {n_ok} genomes")
+
+    # Warnings: convergent and reversion sites affecting many tips
+    n_tips = len(all_tips) if all_tips else 1
+    warn_min = max(1, int(n_tips * args.warn_threshold))
+    warnings = []
+
+    for site, branches in sorted(convergent_sites.items(), key=lambda x: len(x[1]), reverse=True):
+        n_branches = len(branches)
+        tip_branches = [b for b in branches if '|' in b.split('_', 1)[-1]]
+        pct = n_branches / n_tips * 100
+        if n_branches >= warn_min:
+            warnings.append(
+                f"  Site {site}: convergent on {n_branches} branches "
+                f"({pct:.1f}% of tips, {len(tip_branches)} on terminal branches)"
+            )
+
+    for site, tips_affected in sorted(reversion_sites.items(), key=lambda x: len(x[1]), reverse=True):
+        n_affected = len(tips_affected)
+        pct = n_affected / n_tips * 100
+        if n_affected >= warn_min:
+            warnings.append(
+                f"  Site {site}: reversion in {n_affected} tips ({pct:.1f}% of tips)"
+            )
+
+    if long_branch_tips:
+        for tip_name in sorted(long_branch_tips):
+            data = tip_snps.get(tip_name, {'snps': []})
+            n_snps = len(data.get('snps', []))
+            warnings.append(f"  {tip_name}: long branch ({n_snps} terminal SNPs)")
+
+    if warnings:
+        lines.append("")
+        lines.append(f"WARNINGS (threshold: {args.warn_threshold*100:.0f}% of tips = {warn_min}):")
+        lines.append("-" * 50)
+        lines.extend(warnings)
+    else:
+        lines.append("")
+        lines.append("No site-level warnings.")
+
+    # Totals for convergence/reversions
+    lines.append("")
+    lines.append("SITE-LEVEL TOTALS:")
+    lines.append(f"  Convergent sites: {len(convergent_sites)}")
+    lines.append(f"  Reversion sites:  {len(reversion_sites)}")
+    lines.append(f"  Long branch tips: {len(long_branch_tips)}")
 
     report = '\n'.join(lines)
 

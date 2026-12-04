@@ -201,6 +201,12 @@ def main():
     parser.add_argument('--model', default=None, help='Substitution model for IQ-TREE (e.g. GTR+F+R3). Default: ModelFinder')
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--aliases-file', default='data/aliases.csv')
+    parser.add_argument('--asr-method', choices=['numpy', 'streaming', 'raccoon'], default='numpy',
+                        help='Branch SNP reconstruction: numpy (~8s, ~120 MB), streaming (~4 min, ~50 MB), or raccoon (~40 GB) (default: numpy)')
+
+    # Input files (bypass download)
+    parser.add_argument('--fasta', default=None, help='Input FASTA file (skips download)')
+    parser.add_argument('--metadata', default=None, help='Input metadata TSV file (skips download)')
 
     # Control
     parser.add_argument('--skip-download', action='store_true', help='Skip download (use existing files in --outdir)')
@@ -231,7 +237,12 @@ def main():
     # 1. Download
     # ------------------------------------------------------------------
     rlog.step('Download')
-    if not args.skip_download:
+    if args.fasta and args.metadata:
+        fasta_path = str(Path(args.fasta).resolve())
+        metadata_path = str(Path(args.metadata).resolve())
+        print(f"Using provided files:\n  FASTA: {fasta_path}\n  Metadata: {metadata_path}")
+        rlog.log(f'Using provided files: {fasta_path}, {metadata_path}')
+    elif not args.skip_download:
         download_script = SCRIPTS_DIR / 'download_pathoplexus.py'
         stdout = run(
             f'{PYTHON} {download_script} -o {outdir} --organism {args.organism}'
@@ -390,6 +401,7 @@ def main():
             f' -d {outdir}'
             f' -a {args.aliases_file}'
             f' --adar-mode {args.adar_mode}'
+            f' --asr-method {args.asr_method}'
             f' --seed {args.seed}'
             f' --outlier-removal-threshold {args.outlier_threshold}'
             f' --exclude-file {merged_exclude}'

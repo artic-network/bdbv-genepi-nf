@@ -118,7 +118,7 @@ These are available, but the presets are recommended.
 | `--mask_sites` | Comma-separated 1-based positions to mask to N (e.g. `5246,5249,5251`) | |
 | `--mask_sites_file` | File of 1-based positions to mask, one per line (`#` comments allowed). Use `--mask_sites_file false` to mask none | `data/mask_sites.txt` |
 | `--exclude_file` | Accessions to always exclude from analysis | `data/exclude.txt` |
-| `--linelist` | Optional INRB linelist Excel file (Pathoplexus ID and Sample ID columns). Adds duplicate resolution against the linelist and linelist mismatch checks to the metadata quality report, which runs either way | |
+| `--linelist` | Optional INRB linelist Excel file, in the old format (Sample ID and Pathoplexus ID columns) or the new genome metadata format (Lab ID and pathoplexus_accession columns). Adds duplicate resolution against the linelist and linelist mismatch checks to the metadata quality report, which runs either way | |
 | `--hz_lookup` | Health area/zone/province CSV used to detect province names in the quality report. Use `--hz_lookup false` to skip | `data/health_area_zone_province_slim.csv` |
 | `--slack_webhook` | Slack incoming webhook; posts a summary when the run finishes or fails. Prefer setting the `SLACK_WEBHOOK_URL` environment variable so the URL is not on the command line. It is never written to the run log | `$SLACK_WEBHOOK_URL` |
 | `--exclude_pending` | Accessions temporarily excluded while under review | `data/exclude_pending.txt` |

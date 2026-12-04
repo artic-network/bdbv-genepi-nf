@@ -143,6 +143,7 @@ mamba run -n bdbv python bin/run.py \
 | `{prefix}.ADAR_masked.final.treefile` | Final ML tree |
 | `{prefix}.ADAR_masked.final.rtt_summary.txt` | Clock rate and R² |
 | `{prefix}.ADAR_masked.final.outliers.txt` | Removed outliers with z-scores |
+| `{prefix}.ADAR_masked.final.annotated.nexus` | Annotated Nexus tree with per-branch mutations |
 | `health_check_report.txt` | Per-sequence flags and dataset-level checks |
 | `run_comparison.txt` | Diff vs previous run |
 | `run_log.txt` | Timestamped log of all steps |
@@ -381,9 +382,32 @@ Outputs are compatible with raccoon's: `{prefix}.branch_snps.reconstruction.csv`
 
 **When to use standalone:** When raccoon runs out of memory on large datasets, or for faster ADAR detection without rebuilding the full pipeline.
 
+### `annotate_tree.py` — Annotate tree with branch mutations
+
+Reads an IQ-TREE `.state` file (ancestral state reconstruction) and writes a Nexus tree with FigTree-style `[&nucmuts={"T7423C","T7476C"}]` annotations on each node, describing the mutations on the branch leading *to* that node.
+
+```bash
+python bin/annotate_tree.py \
+    --tree /path/to/rooted.treefile \
+    --state /path/to/input.state \
+    --alignment /path/to/input.aln \
+    --output /path/to/output/annotated.nexus
+```
+
+| Flag | Description |
+|------|-------------|
+| `--tree` | Rooted tree file (required) |
+| `--state` | IQ-TREE `.state` file from ASR (required) |
+| `--alignment` | FASTA alignment (required) |
+| `--output` | Output annotated Nexus tree (required) |
+| `--branch-snps` | Pre-computed `branch_snps.reconstruction.csv` (skips `.state` parsing) |
+| `--tree-format` | `newick`, `nexus`, or `auto` (default: `auto`) |
+
+**When to use standalone:** Annotating a tree with mutations for visualization in FigTree, or rerunning annotation after a different ASR without rebuilding the full pipeline.
+
 ### `run_pipeline.py` — Inner pipeline engine
 
-Runs the 15-step ML tree pipeline. Called by `run.py` but can be used directly for fine-grained step control.
+Runs the 17-step ML tree pipeline. Called by `run.py` but can be used directly for fine-grained step control.
 
 ```bash
 python bin/run_pipeline.py \
@@ -417,6 +441,8 @@ python bin/run_pipeline.py \
 13. **filter_outliers** — Remove outliers (auto or manual)
 14. **iqtree3** — Final ML tree with aBayes branch support
 15. **final_root** — Final temporal rooting
+16. **final_asr** — Ancestral state reconstruction on final rooted tree
+17. **annotate_tree** — Annotate tree with per-branch nucleotide mutations (Nexus output)
 
 The tree is temporally rooted *before* ASR (steps 6–7) so that parent→child mutation directions are assigned correctly. This matters for ADAR detection, which looks for directional T→C and A→G editing signatures. On an unrooted tree, mutation directions at the root are arbitrary, potentially misclassifying editing events.
 
@@ -525,6 +551,8 @@ Each row shows a pipeline step, the script it runs, its required inputs, its out
 | filter_outliers | (inline in `run_pipeline.py`) | `{d}/{p}.ADAR_masked.aln`, `{d}/outliers.txt` | `{d}/{p}.ADAR_masked.final.aln` | — |
 | iqtree3 | `iqtree3` | `{d}/{p}.ADAR_masked.final.aln`, `best_model.txt` | `{d}/{p}.ADAR_masked.final.aln.treefile` | `iqtree3` |
 | final_root | `temporal_root.py` | `{d}/{p}.ADAR_masked.final.aln.treefile` | `{d}/{p}.ADAR_masked.final.bestFitRoot.tree`, `{d}/{p}.ADAR_masked.final.rtt_plot.pdf`, `{d}/{p}.ADAR_masked.final.rtt_summary.txt` | — |
+| final_asr | `iqtree3 -te --ancestral` | `{d}/{p}.ADAR_masked.final.aln`, `{d}/{p}.ADAR_masked.final.bestFitRoot.tree`, `best_model.txt` | `{d}/{p}.ADAR_masked.final.aln.final_asr.state`, `{d}/{p}.ADAR_masked.final.aln.final_asr.treefile` | `iqtree3` |
+| annotate_tree | `annotate_tree.py` | `{d}/{p}.ADAR_masked.final.aln.final_asr.treefile` (or `.bestFitRoot.tree`), `{d}/{p}.ADAR_masked.final.aln.final_asr.state`, `{d}/{p}.ADAR_masked.final.aln` | `{d}/{p}.ADAR_masked.final.annotated.nexus` | — |
 | health_checks | `health_checks.py` | `{d}/` (current run dir), previous run dir (optional) | `{d}/health_check_report.txt` | — |
 | compare_runs | `compare_runs.py` | `{d}/` (current), previous run dir | `{d}/run_comparison.txt` | — |
 
@@ -537,15 +565,15 @@ download → metadata_qc → merge_excludes
                                 ↓
                           pre_filter → iqtree1 → temporal_root_initial → asr → branch_snps → adar_mask → qc_phylo
                                                                                                 ↓
-                                                                                            iqtree2 → temporal_root → filter_outliers → iqtree3 → final_root
-                                                                                                                                                       ↓
-                                                                                                                                                health_checks
-                                                                                                                                                compare_runs
+                                                                                            iqtree2 → temporal_root → filter_outliers → iqtree3 → final_root → final_asr → annotate_tree
+                                                                                                                                                                                              ↓
+                                                                                                                                                                                       health_checks
+                                                                                                                                                                                       compare_runs
 ```
 
 **Notes for Nextflow:**
 - All Python scripts exit with code 1 on failure.
-- `iqtree3` must be on `PATH`. Four IQ-TREE calls: `iqtree1` (tree search only, no `--ancestral`); `asr` (fixed topology with `-te` + `--ancestral` on the rooted tree); `iqtree2` (rebuild on masked alignment); `iqtree3` (final tree with `-abayes`).
+- `iqtree3` must be on `PATH`. Five IQ-TREE calls: `iqtree1` (tree search only, no `--ancestral`); `asr` (fixed topology with `-te` + `--ancestral` on the rooted tree); `iqtree2` (rebuild on masked alignment); `iqtree3` (final tree with `-abayes`); `final_asr` (fixed topology with `-te` + `--ancestral` on the final rooted tree, for `annotate_tree`).
 - **Temporal rooting before ASR:** `temporal_root_initial` roots the unrooted tree before ASR so mutation directions are correct for ADAR detection. This is a lightweight Python step (seconds), not an IQ-TREE call.
 - **`branch_snps` step:** Default is `streaming_branch_snps.py` with numpy engine (~120 MB peak, ~8 s for 1838 genomes). The streaming engine (`--engine streaming`, ~50 MB, ~4 min) is available as a fallback. `raccoon` via `--asr-method raccoon` (~40 GB) is a separate fallback. All three produce identical output files.
 - `raccoon` is only required if `--asr-method raccoon` is used. It must be on `PATH` (installed via pip in the conda env).

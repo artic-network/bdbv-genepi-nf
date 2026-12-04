@@ -18,19 +18,21 @@ The pipeline works through the following stages:
 4. **Basic QC** *(`qc_basic`)* — genome-level QC report.
 5. **Metadata quality report** *(`metadata_quality_report`)* — check the Pathoplexus metadata for duplicate samples, location and date problems and sequence quality failures, and list non-consortium sequences. Writes an automatic exclusion list (`exclude_auto.txt`). With the optional INRB linelist (`--linelist`), duplicates are also resolved against it and date/location mismatches with the linelist are flagged; without it, duplicates are flagged as unresolved (the higher-completeness accession is kept for now) and the linelist checks are skipped.
 6. **Pre-filter** *(`pre_filter`)* — remove sequences in the manual, automatic and pending exclusion lists. The manual and automatic lists are also saved merged as `exclude_merged.txt`.
-7. **Initial tree** *(`iqtree_ancestral`)* — [IQ-TREE](http://www.iqtree.org/) ML tree with ModelFinder (or a fixed `--model`) and ancestral state reconstruction.
-8. **ADAR identification** *(`raccoon`)* — identify ADAR-edited sites with [raccoon](https://github.com/artic-network/raccoon).
-9. **ADAR handling** *(`adar_mask`)* — mask the ADAR sites, or exclude affected genomes (`--adar_mode`).
-10. **Phylogenetic QC** *(`qc_phylo`)* — phylogeny-based QC report.
-11. **Rebuild tree** *(`iqtree_adar`)* — IQ-TREE on the ADAR-handled alignment, using the model found in step 7.
-12. **Temporal rooting** *(`temporal_root`)* — best-fitting temporal root and outlier detection (**review point 1**).
-13. **Outlier removal** *(`select_outliers`, `filter_outliers`)* — remove temporal outliers, either automatically or from a file you have reviewed (**review point 1**).
-14. **Final tree** *(`iqtree_final`, `final_root`)* — final ML tree with aBayes branch support, temporally rooted.
-15. **Health checks** *(`health_checks`, update runs only)* — compare with a previous dataset and flag problem genomes; a run comparison (`compare_runs`) summarises what changed.
+7. **Initial tree** *(`iqtree_initial`)* — [IQ-TREE](http://www.iqtree.org/) ML tree with ModelFinder (or a fixed `--model`).
+8. **Initial rooting** *(`initial_root`)* — temporally root the initial tree, so that every branch has a direction (parent to child).
+9. **Ancestral states** *(`iqtree_asr`)* — IQ-TREE ancestral state reconstruction on the rooted tree, with the model found in step 7.
+10. **ADAR identification** *(`branch_snps`)* — reconstruct the mutations on each branch from the ancestral states and identify ADAR-edited sites (`bin/streaming_branch_snps.py`, numpy engine). It replaces the earlier raccoon step, writes the same files, and needs about 120 MB for 1,800 genomes where raccoon needed tens of GB.
+11. **ADAR handling** *(`adar_mask`)* — mask the ADAR sites, or exclude affected genomes (`--adar_mode`).
+12. **Phylogenetic QC** *(`qc_phylo`)* — phylogeny-based QC report.
+13. **Rebuild tree** *(`iqtree_adar`)* — IQ-TREE on the ADAR-handled alignment, using the model found in step 7.
+14. **Temporal rooting** *(`temporal_root`)* — best-fitting temporal root and outlier detection (**review point 1**).
+15. **Outlier removal** *(`select_outliers`, `filter_outliers`)* — remove temporal outliers, either automatically or from a file you have reviewed (**review point 1**).
+16. **Final tree** *(`iqtree_final`, `final_root`)* — final ML tree with aBayes branch support, temporally rooted.
+17. **Health checks** *(`health_checks`, update runs only)* — compare with a previous dataset and flag problem genomes; a run comparison (`compare_runs`) summarises what changed.
 
 ```mermaid
 flowchart LR
-    D[download] --> C[clean] --> F[pre_filter] --> I1[iqtree_ancestral] --> R[raccoon] --> A[adar_mask] --> I2[iqtree_adar] --> T[temporal_root]
+    D[download] --> C[clean] --> F[pre_filter] --> I1[iqtree_initial] --> IR[initial_root] --> AS[iqtree_asr] --> R[branch_snps] --> A[adar_mask] --> I2[iqtree_adar] --> T[temporal_root]
     T --> O{{review point 1:<br/>outliers}} --> FO[filter_outliers] --> I3[iqtree_final] --> FR[final_root]
     I3 --> H[health_checks]
     I3 --> CR[compare_runs]
@@ -47,8 +49,8 @@ All outputs are written under `--outdir`, one folder per step, numbered in the o
 |--------|----------|
 | `00_download/` | Pathoplexus FASTA and metadata |
 | `01_clean/` | The alignments before tree building: MAFFT alignment (only with `--mafft`), cleaned alignment with its log, and the pre-filtered alignment (after exclusions) |
-| `02_iqtree_initial/` | First tree, ancestral states and best-fit model |
-| `03_raccoon/` | raccoon ADAR identification outputs |
+| `02_iqtree_initial/` | First tree, its temporal root and the best-fit model |
+| `03_ancestral/` | Ancestral states on the rooted tree and the branch-SNP and ADAR identification outputs |
 | `04_adar/` | ADAR-masked (or ADAR-excluded) alignment and ADAR report |
 | `05_iqtree_adar/` | Tree rebuilt on the ADAR-handled alignment |
 | `06_temporal_root/` | Rooted tree, RTT plot and detected outliers (`outliers.txt` when auto-removed) |

@@ -1,31 +1,23 @@
-// raccoon and adar_mask read the whole IQ-TREE ancestral-state file (.state, which grows with the number of
-// sequences: ~0.9 MB per sequence). Measured peaks are 4-5.4 times its size (1.7 GB and 1.3 GB for a 315 MB file;
-// a 1.55 GiB file was killed at 8 GB). The first request is 8 times the file size (at least 4 GB), so it grows
-// with the data, and each retry multiplies it. It is capped at the machine's memory by process.resourceLimits in
-// nextflow.config. bin/check_state_memory.sh stops the task at once when Docker has less memory than the input needs.
-// The memory directive is written inline (no helper function) to keep to the strict Nextflow syntax.
-process raccoon {
-
-  memory { "${Math.max(4096, Math.round(statefile.size() / 1048576.0) * 8) * task.attempt} MB" }
+// Branch-SNP reconstruction and ADAR identification from the IQ-TREE ancestral states (bin/streaming_branch_snps.py,
+// numpy engine). It replaces raccoon tree-qc and writes the same two files. It needs about 120 MB for 1800 genomes,
+// where raccoon needed tens of GB. Its output folder is named branch_snps_output.
+process branch_snps {
 
   input:
     tuple path(alignment), path(treefile), path(statefile)
 
   output:
-    tuple path("raccoon_output/*.phylo_flags.csv"), path("raccoon_output/*.branch_snps.reconstruction.csv"), emit: flags
-    path "raccoon_output/**"
+    tuple path("branch_snps_output/*.phylo_flags.csv"), path("branch_snps_output/*.branch_snps.reconstruction.csv"), emit: flags
+    path "branch_snps_output/**"
 
   script:
     """
-    check_state_memory.sh ${statefile}
-    export XDG_CACHE_HOME=\$PWD/.cache
-    raccoon tree-qc -t ${treefile} --alignment ${alignment} --asr-state ${statefile} --run-adar -d raccoon_output
+    export MPLCONFIGDIR=\$PWD/.mpl
+    streaming_branch_snps.py --tree ${treefile} --state ${statefile} --alignment ${alignment} --outdir branch_snps_output --prefix ${alignment} --run-adar --engine numpy
     """
 }
 
 process adar_mask {
-
-  memory { "${Math.max(4096, Math.round(statefile.size() / 1048576.0) * 8) * task.attempt} MB" }
 
   input:
     tuple path(alignment), path(treefile), path(statefile)
@@ -39,7 +31,6 @@ process adar_mask {
 
   script:
     """
-    check_state_memory.sh ${statefile}
     mask_adar_sites.py -a ${alignment} -r ${phylo_flags} -t ${treefile} -s ${statefile} --mode ${params.adar_mode} -p ${prefix}
     """
 }

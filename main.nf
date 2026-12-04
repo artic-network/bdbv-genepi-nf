@@ -4,10 +4,11 @@
 include { download } from './modules/download'
 include { mafft; clean; qc_basic; metadata_quality_report; merge_exclude } from './modules/prepare'
 include { filter_exclude as pre_filter; filter_exclude as filter_outliers } from './modules/prepare'
-include { iqtree_initial; iqtree_asr } from './modules/iqtree'
+include { iqtree_initial; iqtree_asr; iqtree_asr as iqtree_final_asr } from './modules/iqtree'
 include { iqtree as iqtree_adar; iqtree as iqtree_final } from './modules/iqtree'
 include { branch_snps; adar_mask; qc_phylo } from './modules/adar'
 include { temporal_root; temporal_root as initial_root; temporal_root as final_root; select_outliers } from './modules/temporal'
+include { annotate_tree } from './modules/annotate'
 include { health_checks; compare_runs } from './modules/health'
 
 workflow {
@@ -115,6 +116,10 @@ workflow {
       filter_outliers(adar_aln_ch, outliers_ch, "${adar_prefix}.final")
       iqtree_final(filter_outliers.out, model_ch)
       final_root(iqtree_final.out.tree, "${adar_prefix}.final")
+
+      // Ancestral states on the final rooted tree, then the tree annotated with the mutations on each branch
+      iqtree_final_asr(filter_outliers.out, final_root.out.tree, model_ch)
+      annotate_tree(iqtree_final_asr.out.asr, "${adar_prefix}.final")
 
       // Health checks against a previous run (update runs only)
       if ( params.previous_data ) {

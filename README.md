@@ -28,12 +28,13 @@ The pipeline works through the following stages:
 14. **Temporal rooting** *(`temporal_root`)* — best-fitting temporal root and outlier detection (**review point 1**).
 15. **Outlier removal** *(`select_outliers`, `filter_outliers`)* — remove temporal outliers, either automatically or from a file you have reviewed (**review point 1**).
 16. **Final tree** *(`iqtree_final`, `final_root`)* — final ML tree with aBayes branch support, temporally rooted.
-17. **Health checks** *(`health_checks`, update runs only)* — compare with a previous dataset and flag problem genomes; a run comparison (`compare_runs`) summarises what changed.
+17. **Annotated tree** *(`iqtree_final_asr`, `annotate_tree`)* — ancestral state reconstruction on the final rooted tree, then a Nexus tree annotated with the mutations on each branch (FigTree-style `nucmuts`). The state file is read in chunks, so memory use stays small.
+18. **Health checks** *(`health_checks`, update runs only)* — compare with a previous dataset and flag problem genomes; a run comparison (`compare_runs`) summarises what changed.
 
 ```mermaid
 flowchart LR
     D[download] --> C[clean] --> F[pre_filter] --> I1[iqtree_initial] --> IR[initial_root] --> AS[iqtree_asr] --> R[branch_snps] --> A[adar_mask] --> I2[iqtree_adar] --> T[temporal_root]
-    T --> O{{review point 1:<br/>outliers}} --> FO[filter_outliers] --> I3[iqtree_final] --> FR[final_root]
+    T --> O{{review point 1:<br/>outliers}} --> FO[filter_outliers] --> I3[iqtree_final] --> FR[final_root] --> FA[iqtree_final_asr] --> AN[annotate_tree]
     I3 --> H[health_checks]
     I3 --> CR[compare_runs]
     D -.-> MQ[metadata_quality_report] -.-> F
@@ -54,7 +55,7 @@ All outputs are written under `--outdir`, one folder per step, numbered in the o
 | `04_adar/` | ADAR-masked (or ADAR-excluded) alignment and ADAR report |
 | `05_iqtree_adar/` | Tree rebuilt on the ADAR-handled alignment |
 | `06_temporal_root/` | Rooted tree, RTT plot and detected outliers (`outliers.txt` when auto-removed) |
-| `07_final/` | Final alignment, ML tree with aBayes support and temporally rooted tree |
+| `07_final/` | Final alignment, ML tree with aBayes support, temporally rooted tree and the annotated tree (`.annotated.nexus`) |
 | `08_health_checks/` | Health check report, run comparison and suggested exclusions and retractions (update runs) |
 | `to_review/` | Things to look at, not numbered: QC reports (`qc_report_basic.txt`, `qc_report_phylo.txt`), `missing_aliases.txt`, the metadata quality report, `exclude_auto.txt` and `non_consortium_sequences.csv`. Also `exclude_merged.txt` |
 | `execution/` | Nextflow timeline, report and trace |

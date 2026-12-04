@@ -66,11 +66,56 @@ def normalize_location(val, alias_map):
     return str(val).strip()
 
 
+# ── Linelist normalization ──────────────────────────────────────────
+
+# Old format columns → new format columns
+_LINELIST_COLUMN_MAP = {
+    'Lab ID': 'Sample ID',
+    'pathoplexus_accession': 'Pathoplexus ID',
+    '183 - EVD - S5 - Sample collection date': 'Sampling date',
+}
+
+
+def _extract_health_zone(hierarchy):
+    """Extract health zone name from Organisation unit name hierarchy.
+
+    Example: 'DRC / it Ituri Province / it Bunia Health Zone / it Ndibe Health Area'
+             → 'Bunia'
+    """
+    if pd.isna(hierarchy):
+        return np.nan
+    for segment in str(hierarchy).split('/'):
+        segment = segment.strip().removeprefix('it ')
+        if segment.endswith('Health Zone'):
+            return segment.removesuffix('Health Zone').strip()
+    return np.nan
+
+
+def normalize_linelist(ll):
+    """Normalize linelist columns to canonical names expected by the pipeline.
+
+    Supports both the old format (Sample ID, Pathoplexus ID, Sampling date, Health Zone)
+    and the new INRB genome metadata format (Lab ID, pathoplexus_accession, etc.).
+    """
+    if 'Sample ID' in ll.columns and 'Pathoplexus ID' in ll.columns:
+        return ll
+
+    for old_col, new_col in _LINELIST_COLUMN_MAP.items():
+        if old_col in ll.columns and new_col not in ll.columns:
+            ll = ll.rename(columns={old_col: new_col})
+
+    if 'Health Zone' not in ll.columns and 'Organisation unit name hierarchy' in ll.columns:
+        ll['Health Zone'] = ll['Organisation unit name hierarchy'].apply(_extract_health_zone)
+
+    return ll
+
+
 # ── Linelist linking ────────────────────────────────────────────────
 
 def link_to_linelist(meta, linelist_path):
     """Link each accession to its linelist row. Returns a dict: accessionVersion -> {status, ll_sample_id, ll_row}."""
     ll = pd.read_excel(linelist_path)
+    ll = normalize_linelist(ll)
     ll = ll.dropna(subset=['Pathoplexus ID'])
 
     ll_by_sample_id = {}
@@ -802,7 +847,7 @@ def main():
     parser.add_argument('--aliases', '-a', required=True,
                         help='Aliases CSV (observed_name -> canonical_nom)')
     parser.add_argument('--linelist', '-l', required=True,
-                        help='INRB linelist Excel with Pathoplexus ID and Sample ID columns')
+                        help='INRB linelist Excel (old format: Sample ID + Pathoplexus ID columns; new format: Lab ID + pathoplexus_accession columns)')
     parser.add_argument('--hz-lookup', '-s',
                         help='Health area/zone/province CSV (for province name detection)')
     parser.add_argument('-o', '--output', default='metadata_quality_report.csv',

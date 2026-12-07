@@ -222,7 +222,7 @@
           "type": "string",
           "title": "Local linelist",
           "description": "Optional local linelist Excel file. Adds duplicate resolution and linelist mismatch checks to the metadata quality report",
-          "help_text": "Needs the Pathoplexus ID and Sample ID columns. The metadata quality report runs without it; the linelist adds duplicate resolution against it and date/location mismatch checks. Automatic exclusions from the report (duplicates, quality failures) are applied in the pre-filter either way.",
+          "help_text": "Accepts the old format (Sample ID and Pathoplexus ID columns) or the new genome metadata format (Lab ID and pathoplexus_accession columns). The metadata quality report runs without it; the linelist adds duplicate resolution against it and date/location mismatch checks. Automatic exclusions from the report (duplicates, quality failures) are applied in the pre-filter either way.",
           "format": "file-path"
         },
         "hz_lookup": {

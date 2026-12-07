@@ -1,4 +1,4 @@
-// Imported as temporal_root (with --iterate, from ext.args) and final_root
+// Imported as temporal_root (with --iterate, from ext.args), initial_root (before ancestral states) and final_root
 process temporal_root {
 
   input:
@@ -7,6 +7,7 @@ process temporal_root {
 
   output:
     path "${prefix}.outliers.txt", emit: outliers
+    path "${prefix}.bestFitRoot.tree", emit: tree
     path "${prefix}.*", emit: all
 
   script:

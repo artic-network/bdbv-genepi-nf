@@ -36,8 +36,11 @@ process iqtree_asr {
     path "${alignment}.asr.iqtree"
 
   script:
+    // A fixed thread count, not -T AUTO: with the rooted tree (-te) IQ-TREE's automatic thread test crashes
+    // ("malloc_consolidate(): invalid chunk size", or a segmentation fault) and can then hang. Fixed counts of 1 and 4
+    // threads ran fine on the same input. Four threads, or fewer on a smaller machine.
     """
-    iqtree3 -T AUTO -s ${alignment} -te ${rooted_tree} -m ${model} --ancestral -redo -seed ${params.seed} --prefix ${alignment}.asr
+    iqtree3 -T \$(( \$(nproc) < 4 ? \$(nproc) : 4 )) -s ${alignment} -te ${rooted_tree} -m ${model} --ancestral -redo -seed ${params.seed} --prefix ${alignment}.asr
     [ -s ${alignment}.asr.treefile ] || cp ${rooted_tree} ${alignment}.asr.treefile
     """
 }

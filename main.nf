@@ -12,6 +12,10 @@ include { annotate_tree } from './modules/annotate'
 include { health_checks; compare_runs } from './modules/health'
 
 workflow {
+  // Inside the handler closures below, params and workflow are not visible under every Nextflow version (they come
+  // out null), so the closures use these copies.
+  run_params = params
+  run_meta = workflow
   adar_tag = params.adar_mode == 'mask' ? 'ADAR_masked' : 'ADAR_excluded'
   adar_prefix = "${params.prefix}.${adar_tag}"
 
@@ -56,7 +60,7 @@ workflow {
       }
 
       aliases_ch = channel.value(file("${params.aliases_file}", checkIfExists:true))
-      manual_exclude_ch = channel.fromPath([params.exclude_file].findAll { it }, checkIfExists:true)
+      manual_exclude_ch = channel.fromPath([params.exclude_file].findAll { f -> f }, checkIfExists:true)
 
       // Metadata quality report and automatic exclusions. The INRB linelist is optional: with it duplicates
       // are resolved against it and the linelist checks run; without it only the other checks run.
@@ -64,7 +68,7 @@ workflow {
       hz_ch = channel.value(params.hz_lookup ? file("${params.hz_lookup}", checkIfExists:true) : [])
       metadata_quality_report(metadata_ch, fasta_ch, aliases_ch, linelist_ch, hz_ch)
       auto_exclude_ch = metadata_quality_report.out.exclude_auto
-      pending_exclude_ch = channel.fromPath([params.exclude_pending].findAll { it }, checkIfExists:true)
+      pending_exclude_ch = channel.fromPath([params.exclude_pending].findAll { f -> f }, checkIfExists:true)
 
       // pre_filter removes manual, automatic and pending exclusions
       exclude_ch = manual_exclude_ch.mix(auto_exclude_ch, pending_exclude_ch)
@@ -84,7 +88,7 @@ workflow {
 
       // Initial tree, rooted in time, then ancestral states on the rooted tree, then ADAR identification and handling
       iqtree_initial(pre_filter.out)
-      model_ch = iqtree_initial.out.model.map { it.text.trim() }
+      model_ch = iqtree_initial.out.model.map { f -> f.text.trim() }
       initial_root(iqtree_initial.out.tree, "${params.prefix}.initial_root")
       iqtree_asr(pre_filter.out, initial_root.out.tree, model_ch)
       branch_snps(iqtree_asr.out.asr)
@@ -138,35 +142,34 @@ workflow {
           compare_runs(comparison_ch.collect(), metadata_ch, previous_ch)
       }
   }
-}
 
-// Message for the outlier review point. It is printed on completion so it is the last thing on screen.
-workflow.onComplete {
-  RunLog.write(workflow, params)
-  SlackNotify.send(workflow, params, log)
-  if ( !workflow.success )
-      return
-  def adar_tag = params.adar_mode == 'mask' ? 'ADAR_masked' : 'ADAR_excluded'
-  def outliers = "${params.outdir}/06_temporal_root/${params.prefix}.${adar_tag}.outliers.txt"
-  if ( params.outlier_removal_threshold == null && !params.outlier_file ) {
-      log.info """
-      ==========================================================================
-      Stopped after temporal rooting for outlier review
-      (no --outlier_removal_threshold or --outlier_file given).
+  // Handlers are registered inside the workflow block: the strict syntax of Nextflow 25+ does not allow them at
+  // the top level of the script, and Nextflow 24.04 accepts them here too.
+  // Message for the outlier review point. It is printed on completion so it is the last thing on screen.
+  workflow.onComplete {
+      RunLog.write(run_meta, run_params)
+      SlackNotify.send(run_meta, run_params, log)
+      def outliers = "${run_params.outdir}/06_temporal_root/${run_params.prefix}.${adar_tag}.outliers.txt"
+      if ( run_meta.success && run_params.outlier_removal_threshold == null && !run_params.outlier_file ) {
+          log.info """
+          ==========================================================================
+          Stopped after temporal rooting for outlier review
+          (no --outlier_removal_threshold or --outlier_file given).
 
-      1. Review the RTT plot and detected outliers in ${params.outdir}/06_temporal_root/
-      2. Edit a copy of: ${outliers}
-      3. Continue from this run's outputs, passing your edited file (nothing before this point is run again):
+          1. Review the RTT plot and detected outliers in ${run_params.outdir}/06_temporal_root/
+          2. Edit a copy of: ${outliers}
+          3. Continue from this run's outputs, passing your edited file (nothing before this point is run again):
 
-         ${workflow.commandLine} --resume_from ${params.outdir} --outlier_file <edited_outliers_file>
+             ${run_meta.commandLine} --resume_from ${run_params.outdir} --outlier_file <edited_outliers_file>
 
-         (With the same working directory you can instead add -resume --outlier_file <edited_outliers_file>.)
-      ==========================================================================
-      """.stripIndent()
+             (With the same working directory you can instead add -resume --outlier_file <edited_outliers_file>.)
+          ==========================================================================
+          """.stripIndent()
+      }
   }
-}
 
-// The run log is also written when the pipeline fails, so the output of the failed step is kept.
-workflow.onError {
-  RunLog.write(workflow, params)
+  // The run log is also written when the pipeline fails, so the output of the failed step is kept.
+  workflow.onError {
+      RunLog.write(run_meta, run_params)
+  }
 }
